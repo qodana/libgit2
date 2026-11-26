@@ -15,7 +15,8 @@
 # no HTTPS, SSH, NTLM, GSSAPI or iconv, builtin regex; on macOS and Linux the system's zlib, which
 # the final link must add (-lz), on Windows libgit2's bundled zlib inside git2.lib and the DLL
 # runtime (/MD). macOS and Linux build on the runners chatter's native build uses; Linux on
-# ubuntu-22.04 for the glibc 2.34 floor of chatter's binary. Windows builds on windows-2022 with
+# ubuntu-22.04 for the glibc 2.34 floor of chatter's binary, macOS for macOS 11 and later
+# (CMAKE_OSX_DEPLOYMENT_TARGET). Windows builds on windows-2022 with
 # Visual Studio 2022, as qodana/tree-sitter-ng does, and without /GL (cmake/DefaultCFlags.cmake):
 # a library of machine code links with the MSVC that compiled it or any newer one, so a consumer
 # on Visual Studio 2022 or 2026 can link it. Each lib/<target>/ of the zip holds the archive, the
@@ -54,12 +55,17 @@ jobs:
           - os: ubuntu-22.04-arm
             target: aarch64-linux-gnu
             libs: -lz -lpthread
+          # macOS 11 as the floor of both: without one, clang compiles for the runner's own
+          # macOS (26 on macos-latest), and an archive may be linked only into a binary whose
+          # floor is at least its own. macOS 11 is the first on arm64.
           - os: macos-latest
             target: aarch64-macos
             libs: -lz
+            macos_min: '11.0'
           - os: macos-15-intel
             target: x86_64-macos
             libs: -lz
+            macos_min: '11.0'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +74,9 @@ jobs:
         run: |
           set -euo pipefail
           options="$CMAKE_OPTIONS -DUSE_BUNDLED_ZLIB=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON"
+          if [ -n "${{ matrix.macos_min }}" ]; then
+            options="$options -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.macos_min }}"
+          fi
           # Word splitting of $options is wanted: one CMake option per word.
           # shellcheck disable=SC2086
           cmake -S . -B build $options
@@ -77,6 +86,13 @@ jobs:
           cp build/libgit2.a "dist/lib/${{ matrix.target }}/libgit2.a"
           printf '%s\n' $options > "dist/lib/${{ matrix.target }}/cmake-options.txt"
           cc --version | head -1 > "dist/lib/${{ matrix.target }}/toolchain.txt"
+          if [ -n "${{ matrix.macos_min }}" ]; then
+            floors=$(otool -l build/libgit2.a | awk '$1 == "minos" { print $2 }' | sort -u)
+            if [ "$floors" != "${{ matrix.macos_min }}" ]; then
+              echo "libgit2.a objects are built for macOS $floors, not ${{ matrix.macos_min }}" >&2
+              exit 1
+            fi
+          fi
       - name: Link and run a program against it
         shell: bash
         run: |
