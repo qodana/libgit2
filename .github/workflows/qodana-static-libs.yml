@@ -99,7 +99,8 @@ jobs:
           set -euo pipefail
           cc -O2 -Wall -Werror -Iinclude .github/qodana/smoke.c \
               "dist/lib/${{ matrix.target }}/libgit2.a" ${{ matrix.libs }} -o build/smoke
-          build/smoke . "$(git rev-parse HEAD)"
+          git init -q --object-format=sha256 build/sha256
+          build/smoke . "$(git rev-parse HEAD)" build/sha256
       - uses: actions/upload-artifact@v4
         with:
           name: lib-${{ matrix.target }}
@@ -140,7 +141,9 @@ jobs:
           & $linkExe /nologo /OUT:build\smoke.exe build\smoke.obj dist\lib\x86_64-windows\git2.lib `
               ws2_32.lib secur32.lib advapi32.lib
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          & build\smoke.exe . (git rev-parse HEAD)
+          & git init -q --object-format=sha256 build\sha256
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & build\smoke.exe . (git rev-parse HEAD) build\sha256
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
@@ -168,13 +171,16 @@ jobs:
             if [ -z "$archive" ]; then
               echo "Missing the $t archive" >&2
               status=1
-            # A string the zstream fix adds and the symbol the one-pass ignore verdict adds: the
-            # archive was built from this branch's sources.
+            # A string the zstream fix adds and the symbols chatter's functions add: the archive
+            # was built from this branch's sources.
             elif ! grep -a -q 'zlib stream ended early' $archive; then
               echo "$archive lacks the carried zstream fix" >&2
               status=1
             elif ! grep -a -q 'chatter_ignore_path_is_ignored' $archive; then
               echo "$archive lacks chatter_ignore_path_is_ignored" >&2
+              status=1
+            elif ! grep -a -q 'chatter_repository_object_format' $archive; then
+              echo "$archive lacks chatter_repository_object_format" >&2
               status=1
             elif [ "$t" = x86_64-windows ] && ! python3 .github/qodana/check-machine-code.py "$archive"; then
               status=1

@@ -3,9 +3,10 @@
  * consumer must add, and run in the workflow's own checkout: proves the archive links on its
  * target, reports the version its headers name, has no network transport compiled in, reads a
  * packed commit (zlib) as git does, and exports chatter's ignore verdict, judged against the
- * checkout's .gitignore (/build/).
+ * checkout's .gitignore (/build/), and chatter's object format read, which finds a SHA-256
+ * repository this build does not open.
  *
- * Usage: smoke <repository> <sha of HEAD as git reports it>
+ * Usage: smoke <repository> <sha of HEAD as git reports it> <a SHA-256 repository>
  */
 #include <git2.h>
 #include <stdio.h>
@@ -13,6 +14,10 @@
 
 /* Carried in ignore.c and declared in no public header, as chatter's JNI code declares it. */
 extern int chatter_ignore_path_is_ignored(int *ignored, git_repository *repo, const char *pathname);
+
+/* Carried in repository.c and declared in no public header, as chatter's JNI code declares it. */
+extern int chatter_repository_object_format(
+	git_buf *gitdir_out, git_buf *commondir_out, git_buf *format_out, const char *start_path, unsigned int flags);
 
 static int fail(const char *what)
 {
@@ -24,13 +29,14 @@ static int fail(const char *what)
 int main(int argc, char **argv)
 {
 	int major, minor, rev, features, ignored;
-	git_repository *repo = NULL;
+	git_repository *repo = NULL, *sha256 = NULL;
 	git_commit *commit = NULL;
+	git_buf gitdir = GIT_BUF_INIT, commondir = GIT_BUF_INIT, format = GIT_BUF_INIT;
 	git_oid head;
 	char sha[GIT_OID_MAX_HEXSIZE + 1];
 
-	if (argc != 3) {
-		fprintf(stderr, "usage: smoke <repository> <sha of HEAD>\n");
+	if (argc != 4) {
+		fprintf(stderr, "usage: smoke <repository> <sha of HEAD> <a SHA-256 repository>\n");
 		return 2;
 	}
 	if (git_libgit2_init() < 0)
@@ -74,6 +80,29 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("ignore verdicts as git's\n");
+
+	if (chatter_repository_object_format(&gitdir, &commondir, &format, argv[1], 0) < 0)
+		return fail("object format of the checkout");
+	if (format.ptr != NULL) {
+		fprintf(stderr, "smoke: the checkout names object format %s\n", format.ptr);
+		return 1;
+	}
+	git_buf_dispose(&gitdir);
+	git_buf_dispose(&commondir);
+	if (git_repository_open(&sha256, argv[3]) == 0) {
+		fprintf(stderr, "smoke: %s opened, though this build has no SHA-256\n", argv[3]);
+		return 1;
+	}
+	if (chatter_repository_object_format(&gitdir, &commondir, &format, argv[3], 0) < 0)
+		return fail("object format of the SHA-256 repository");
+	if (format.ptr == NULL || strcmp(format.ptr, "sha256") != 0) {
+		fprintf(stderr, "smoke: the SHA-256 repository names object format %s\n", format.ptr ? format.ptr : "(none)");
+		return 1;
+	}
+	printf("SHA-256 repository found at %s, not opened\n", gitdir.ptr);
+	git_buf_dispose(&gitdir);
+	git_buf_dispose(&commondir);
+	git_buf_dispose(&format);
 
 	git_commit_free(commit);
 	git_repository_free(repo);
