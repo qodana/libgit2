@@ -79,8 +79,9 @@ struct pack_chain_elem {
 
 typedef git_array_t(struct pack_chain_elem) git_dependency_chain;
 
-#define GIT_PACK_CACHE_MEMORY_LIMIT 16 * 1024 * 1024
-#define GIT_PACK_CACHE_SIZE_LIMIT 1024 * 1024 /* don't bother caching anything over 1MB */
+/* chatter: git's core.deltaBaseCacheLimit; one base well below it, so others fit beside it */
+#define GIT_PACK_CACHE_MEMORY_LIMIT 96 * 1024 * 1024
+#define GIT_PACK_CACHE_SIZE_LIMIT 16 * 1024 * 1024
 
 struct git_pack_entry {
 	off64_t offset;
