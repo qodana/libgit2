@@ -662,7 +662,7 @@ static size_t trailing_space_length(const char *p, size_t len)
 {
 	size_t n, i;
 	for (n = len; n; n--) {
-		if (p[n-1] != ' ' && p[n-1] != '\t')
+		if (p[n-1] != ' ') /* chatter: git trims trailing spaces, not tabs */
 			break;
 
 		/*
