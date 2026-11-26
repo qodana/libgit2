@@ -218,9 +218,8 @@ static int parse_ignore_file(
 			 * rule containing wildcards negates another rule, we
 			 * do not optimize away these rules, though.
 			 * */
-			if (match->flags & GIT_ATTR_FNMATCH_NEGATIVE
-			    && !(match->flags & GIT_ATTR_FNMATCH_HASWILD))
-				error = does_negate_rule(&valid_rule, &attrs->rules, match);
+			/* chatter: a negative rule may re-include what another file excludes; keep it. */
+			(void)does_negate_rule;
 
 			if (!error && valid_rule)
 				error = git_vector_insert(&attrs->rules, match);
