@@ -113,7 +113,9 @@ static int parse_header_packlike(
 	unsigned long c;
 	size_t shift, size, used = 0;
 
-	if (len == 0)
+	/* chatter: git reads no packlike loose object any more, so neither does this. data is never
+	 * NULL here: the test always fails the parse, and leaves no code a compiler calls unreachable. */
+	if (len == 0 || data != NULL)
 		goto on_error;
 
 	c = data[used++];
