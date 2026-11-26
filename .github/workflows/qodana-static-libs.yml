@@ -1,0 +1,198 @@
+# Builds libgit2's static archive for each target chatter links its native image on, and on a
+# release tag publishes them as one zip asset of the tag's release.
+#
+# This branch is upstream's release tag plus the fixes chatter carries, one commit each; a release
+# of the fork is a tag on it, v<upstream version>-qodana.<N>. Moving to a new upstream release is
+# a new branch from its tag with the fixes picked again; one upstream took drops out.
+#
+# A push of a qodana/** branch builds and checks the archives and keeps the zip as a workflow
+# artifact. A push of a v*-qodana.* tag, annotated, does the same, then creates the tag's release
+# with the zip and the annotation as its notes, or replaces the zip of a release the tag already
+# has. The
+# release is created with the job's token, which starts no other workflow: upstream's
+# documentation workflow, which runs on any release event, would fail here without its key.
+#
+# The archives are built on the runners chatter's native build uses, with the CMake options of its
+# scripts/native/build-libgit2.{sh,ps1}: no HTTPS, SSH, NTLM, GSSAPI or iconv, builtin regex; on
+# macOS and Linux the system's zlib, which the final link must add (-lz), on Windows libgit2's
+# bundled zlib inside git2.lib and the DLL runtime (/MD). Linux builds on ubuntu-22.04 for the
+# glibc 2.34 floor of chatter's binary. Each lib/<target>/ of the zip holds the archive and the
+# CMake options it was configured with.
+name: Static libraries
+
+on:
+  push:
+    branches: ['qodana/**']
+    tags: ['v*-qodana.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: static-libs-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CMAKE_OPTIONS: >-
+    -DCMAKE_BUILD_TYPE=Release
+    -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTS=OFF -DBUILD_CLI=OFF
+    -DUSE_HTTPS=OFF -DUSE_SSH=OFF -DUSE_NTLMCLIENT=OFF -DUSE_GSSAPI=OFF -DUSE_ICONV=OFF
+    -DREGEX_BACKEND=builtin
+
+jobs:
+  unix:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-linux-gnu
+            libs: -lz -lpthread
+          - os: ubuntu-22.04-arm
+            target: aarch64-linux-gnu
+            libs: -lz -lpthread
+          - os: macos-latest
+            target: aarch64-macos
+            libs: -lz
+          - os: macos-15-intel
+            target: x86_64-macos
+            libs: -lz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build libgit2.a
+        shell: bash
+        run: |
+          set -euo pipefail
+          options="$CMAKE_OPTIONS -DUSE_BUNDLED_ZLIB=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON"
+          # Word splitting of $options is wanted: one CMake option per word.
+          # shellcheck disable=SC2086
+          cmake -S . -B build $options
+          jobs=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)
+          cmake --build build --parallel "$jobs"
+          mkdir -p "dist/lib/${{ matrix.target }}"
+          cp build/libgit2.a "dist/lib/${{ matrix.target }}/libgit2.a"
+          printf '%s\n' $options > "dist/lib/${{ matrix.target }}/cmake-options.txt"
+      - name: Link and run a program against it
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -O2 -Wall -Werror -Iinclude .github/qodana/smoke.c \
+              "dist/lib/${{ matrix.target }}/libgit2.a" ${{ matrix.libs }} -o build/smoke
+          build/smoke . "$(git rev-parse HEAD)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lib-${{ matrix.target }}
+          path: dist/
+
+  windows:
+    name: Build x86_64-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # cl.exe, lib.exe and link.exe are not on PATH by default; this puts them there.
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build git2.lib
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $generator = if (Get-Command ninja -ErrorAction SilentlyContinue) { 'Ninja' } else { 'NMake Makefiles' }
+          $options = ($env:CMAKE_OPTIONS -split '\s+') + @('-DUSE_BUNDLED_ZLIB=ON', '-DSTATIC_CRT=OFF')
+          & cmake -S . -B build -G $generator @options
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & cmake --build build --parallel $env:NUMBER_OF_PROCESSORS
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Force -Path dist\lib\x86_64-windows | Out-Null
+          Copy-Item build\git2.lib dist\lib\x86_64-windows\git2.lib
+          Set-Content -Path dist\lib\x86_64-windows\cmake-options.txt -Value $options
+      - name: Link and run a program against it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # link.exe from cl.exe's own directory, never by name: Git for Windows' usr\bin is on
+          # PATH on these runners, and its coreutils link.exe answers to "link" too.
+          $linkExe = Join-Path (Split-Path (Get-Command cl).Source) 'link.exe'
+          & cl /nologo /c /O2 /MD /W3 /WX /Iinclude .github\qodana\smoke.c /Fobuild\smoke.obj
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $linkExe /nologo /OUT:build\smoke.exe build\smoke.obj dist\lib\x86_64-windows\git2.lib `
+              ws2_32.lib secur32.lib advapi32.lib
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & build\smoke.exe . (git rev-parse HEAD)
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lib-x86_64-windows
+          path: dist/
+
+  package:
+    name: Package the zip
+    needs: [unix, windows]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lib-*
+          path: dist
+          merge-multiple: true
+      - name: Check every target and assemble
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          for t in x86_64-linux-gnu aarch64-linux-gnu aarch64-macos x86_64-macos x86_64-windows; do
+            archive=$(ls dist/lib/$t/*.a dist/lib/$t/*.lib 2> /dev/null || true)
+            if [ -z "$archive" ]; then
+              echo "Missing the $t archive" >&2
+              status=1
+            # A string only the zstream fix adds: the archive was built from this branch's sources.
+            elif ! grep -a -q 'zlib stream ended early' $archive; then
+              echo "$archive lacks the carried zstream fix" >&2
+              status=1
+            fi
+          done
+          [ "$status" -eq 0 ] || exit 1
+          cp -R include dist/include
+          cp COPYING dist/COPYING
+          find dist -type f -not -path 'dist/include/*' | sort
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libgit2-static
+          path: dist/
+
+  release:
+    name: Publish the release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: libgit2-static
+          path: dist
+      - name: Zip and attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          zip_name="libgit2-static-$TAG.zip"
+          (cd dist && zip -qr "../$zip_name" .)
+          sha256sum "$zip_name"
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$zip_name" --repo "$REPO" --clobber
+          else
+            # The notes are the tag's annotation, read over the API: actions/checkout makes a
+            # pushed annotated tag lightweight, so a local `git tag` read finds no message.
+            ref=$(gh api "repos/$REPO/git/ref/tags/$TAG")
+            if [ "$(jq -r .object.type <<< "$ref")" != tag ]; then
+              echo "$TAG is not an annotated tag: its annotation is the release's notes" >&2
+              exit 1
+            fi
+            gh api "repos/$REPO/git/tags/$(jq -r .object.sha <<< "$ref")" --jq .message > notes.md
+            gh release create "$TAG" "$zip_name" --repo "$REPO" --title "$TAG" --notes-file notes.md --verify-tag
+          fi
