@@ -151,6 +151,12 @@ int git_zstream_get_output(void *out, size_t *out_len, git_zstream *zstream)
 		if (git_zstream_get_output_chunk(out, &out_written, zstream) < 0)
 			return -1;
 
+		/* chatter: the input ran out before the stream's end, and inflate makes no progress */
+		if (out_written == 0 && zstream->zerr == Z_BUF_ERROR) {
+			git_error_set(GIT_ERROR_ZLIB, "zlib stream ended early");
+			return -1;
+		}
+
 		out_remain -= out_written;
 		out = ((char *)out) + out_written;
 	}
