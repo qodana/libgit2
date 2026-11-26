@@ -599,6 +599,56 @@ cleanup:
 	return error;
 }
 
+/* chatter: git's verdict on pathname in one pass down from the root (FetchLibgit2.ONE_PASS_IGNORE) */
+int chatter_ignore_path_is_ignored(int *ignored, git_repository *repo, const char *pathname);
+
+int chatter_ignore_path_is_ignored(int *ignored, git_repository *repo, const char *pathname)
+{
+    git_ignores ignores;
+    git_str dir = GIT_STR_INIT;
+    const char *component = pathname, *slash;
+    git_dir_flag dir_flag = GIT_DIR_FLAG_UNKNOWN;
+    int verdict = GIT_IGNORE_NOTFOUND, error;
+
+    GIT_ASSERT_ARG(ignored);
+    GIT_ASSERT_ARG(repo);
+    GIT_ASSERT_ARG(pathname);
+
+    *ignored = 0;
+    if (!git__suffixcmp(pathname, "/"))
+        dir_flag = GIT_DIR_FLAG_TRUE;
+    else if (git_repository_is_bare(repo))
+        dir_flag = GIT_DIR_FLAG_FALSE;
+
+    if ((error = git_ignore__for_path(repo, GIT_IGNORE_FILE, &ignores)) < 0)
+        return error;
+
+    while ((slash = strchr(component, '/')) != NULL && slash[1] != '\0') {
+        git_str_clear(&dir);
+        if ((error = git_str_put(&dir, pathname, (size_t)(slash - pathname) + 1)) < 0 ||
+            (error = git_ignore__lookup(&verdict, &ignores, dir.ptr, GIT_DIR_FLAG_TRUE)) < 0)
+            goto cleanup;
+        if (verdict == GIT_IGNORE_TRUE) {
+            *ignored = 1;
+            goto cleanup;
+        }
+        git_str_clear(&dir);
+        if ((error = git_str_put(&dir, component, (size_t)(slash - component) + 1)) < 0 ||
+            (error = git_ignore__push_dir(&ignores, dir.ptr)) < 0)
+            goto cleanup;
+        component = slash + 1;
+    }
+
+    if ((error = git_ignore__lookup(&verdict, &ignores, pathname, dir_flag)) < 0)
+        goto cleanup;
+    *ignored = verdict == GIT_IGNORE_TRUE;
+
+cleanup:
+    git_str_dispose(&dir);
+    git_ignore__free(&ignores);
+    return error;
+}
+
 int git_ignore__check_pathspec_for_exact_ignores(
 	git_repository *repo,
 	git_vector *vspec,
