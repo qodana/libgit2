@@ -8,16 +8,18 @@
 # A push of a qodana/** branch builds and checks the archives and keeps the zip as a workflow
 # artifact. A push of a v*-qodana.* tag, annotated, does the same, then creates the tag's release
 # with the zip and the annotation as its notes, or replaces the zip of a release the tag already
-# has. The
-# release is created with the job's token, which starts no other workflow: upstream's
+# has. The release is created with the job's token, which starts no other workflow: upstream's
 # documentation workflow, which runs on any release event, would fail here without its key.
 #
-# The archives are built on the runners chatter's native build uses, with the CMake options of its
-# scripts/native/build-libgit2.{sh,ps1}: no HTTPS, SSH, NTLM, GSSAPI or iconv, builtin regex; on
-# macOS and Linux the system's zlib, which the final link must add (-lz), on Windows libgit2's
-# bundled zlib inside git2.lib and the DLL runtime (/MD). Linux builds on ubuntu-22.04 for the
-# glibc 2.34 floor of chatter's binary. Each lib/<target>/ of the zip holds the archive and the
-# CMake options it was configured with.
+# The archives are built with the CMake options of chatter's scripts/native/build-libgit2.{sh,ps1}:
+# no HTTPS, SSH, NTLM, GSSAPI or iconv, builtin regex; on macOS and Linux the system's zlib, which
+# the final link must add (-lz), on Windows libgit2's bundled zlib inside git2.lib and the DLL
+# runtime (/MD). macOS and Linux build on the runners chatter's native build uses; Linux on
+# ubuntu-22.04 for the glibc 2.34 floor of chatter's binary. Windows builds on windows-2022 with
+# Visual Studio 2022, as qodana/tree-sitter-ng does, and without /GL (cmake/DefaultCFlags.cmake):
+# a library of machine code links with the MSVC that compiled it or any newer one, so a consumer
+# on Visual Studio 2022 or 2026 can link it. Each lib/<target>/ of the zip holds the archive, the
+# CMake options it was configured with and the compiler that built it (toolchain.txt).
 name: Static libraries
 
 on:
@@ -74,6 +76,7 @@ jobs:
           mkdir -p "dist/lib/${{ matrix.target }}"
           cp build/libgit2.a "dist/lib/${{ matrix.target }}/libgit2.a"
           printf '%s\n' $options > "dist/lib/${{ matrix.target }}/cmake-options.txt"
+          cc --version | head -1 > "dist/lib/${{ matrix.target }}/toolchain.txt"
       - name: Link and run a program against it
         shell: bash
         run: |
@@ -88,7 +91,7 @@ jobs:
 
   windows:
     name: Build x86_64-windows
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       # cl.exe, lib.exe and link.exe are not on PATH by default; this puts them there.
@@ -106,6 +109,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist\lib\x86_64-windows | Out-Null
           Copy-Item build\git2.lib dist\lib\x86_64-windows\git2.lib
           Set-Content -Path dist\lib\x86_64-windows\cmake-options.txt -Value $options
+          # The oldest MSVC that may link the archive: link.exe takes inputs from its own version or older.
+          if (-not $env:VCToolsVersion) { throw 'VCToolsVersion is not set: no MSVC environment' }
+          Set-Content -Path dist\lib\x86_64-windows\toolchain.txt -Value "MSVC $env:VCToolsVersion"
       - name: Link and run a program against it
         shell: pwsh
         run: |
@@ -153,6 +159,8 @@ jobs:
               status=1
             elif ! grep -a -q 'chatter_ignore_path_is_ignored' $archive; then
               echo "$archive lacks chatter_ignore_path_is_ignored" >&2
+              status=1
+            elif [ "$t" = x86_64-windows ] && ! python3 .github/qodana/check-machine-code.py "$archive"; then
               status=1
             fi
           done
