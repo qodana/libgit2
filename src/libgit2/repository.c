@@ -1258,6 +1258,106 @@ int git_repository_discover(
 	return error;
 }
 
+/*
+ * chatter: the git dir, the common dir and `extensions.objectformat` of the repository start_path
+ * is in, found and read as git_repository_open_ext finds and reads them: the same search
+ * (find_repo, with open's flags), the same config, and the format only where the format version
+ * is above 0, as open reads it. Where open declines a repository for its object format (a SHA-256
+ * one: this build has no GIT_EXPERIMENTAL_SHA256) this still answers, so the caller can tell
+ * that repository from one open declines for another reason. format_out is left untouched where
+ * the config names no format. Nothing is validated beyond what open validates before reading the
+ * format: not the extensions, not the ownership, as nothing here reads an object.
+ */
+int chatter_repository_object_format(
+	git_buf *gitdir_out,
+	git_buf *commondir_out,
+	git_buf *format_out,
+	const char *start_path,
+	unsigned int flags);
+
+int chatter_repository_object_format(
+	git_buf *gitdir_out,
+	git_buf *commondir_out,
+	git_buf *format_out,
+	const char *start_path,
+	unsigned int flags)
+{
+	struct repo_paths paths = REPO_PATHS_INIT;
+	git_repository *repo = NULL;
+	git_config *config = NULL;
+	git_config_entry *entry = NULL;
+	git_str gitdir = GIT_STR_INIT, commondir = GIT_STR_INIT, format = GIT_STR_INIT;
+	unsigned is_worktree;
+	int version = 0, error;
+
+	GIT_ASSERT_ARG(gitdir_out);
+	GIT_ASSERT_ARG(commondir_out);
+	GIT_ASSERT_ARG(format_out);
+	GIT_ASSERT_ARG(start_path);
+
+	if ((error = find_repo(&paths, start_path, NULL, flags)) < 0)
+		goto done;
+
+	if ((repo = repository_alloc()) == NULL) {
+		error = -1;
+		goto done;
+	}
+	repo->gitdir = git_str_detach(&paths.gitdir);
+	if (paths.gitlink.size)
+		repo->gitlink = git_str_detach(&paths.gitlink);
+	if (paths.commondir.size)
+		repo->commondir = git_str_detach(&paths.commondir);
+	if (repo->gitdir == NULL ||
+	    (paths.gitlink.size && repo->gitlink == NULL) ||
+	    (paths.commondir.size && repo->commondir == NULL)) {
+		error = -1;
+		goto done;
+	}
+
+	if ((error = repo_is_worktree(&is_worktree, repo)) < 0)
+		goto done;
+	repo->is_worktree = is_worktree;
+
+	/* As obtain_config_and_set_oid_type reads it, up to the format itself. */
+	error = git_repository_config_snapshot(&config, repo);
+	if (error < 0 && error != GIT_ENOTFOUND)
+		goto done;
+	error = 0;
+
+	if (config && (error = check_repositoryformatversion(&version, config)) < 0)
+		goto done;
+
+	if (config && version > 0) {
+		if ((error = git_config_get_entry(&entry, config, "extensions.objectformat")) == 0) {
+			if ((error = git_str_puts(&format, entry->value)) < 0)
+				goto done;
+		} else if (error == GIT_ENOTFOUND) {
+			git_error_clear();
+			error = 0;
+		} else {
+			goto done;
+		}
+	}
+
+	if ((error = git_str_puts(&gitdir, repo->gitdir)) < 0 ||
+	    (error = git_str_puts(&commondir, repo->commondir ? repo->commondir : repo->gitdir)) < 0 ||
+	    (error = git_buf_fromstr(gitdir_out, &gitdir)) < 0 ||
+	    (error = git_buf_fromstr(commondir_out, &commondir)) < 0)
+		goto done;
+	if (format.size && (error = git_buf_fromstr(format_out, &format)) < 0)
+		goto done;
+
+done:
+	git_str_dispose(&gitdir);
+	git_str_dispose(&commondir);
+	git_str_dispose(&format);
+	git_config_entry_free(entry);
+	git_config_free(config);
+	git_repository_free(repo);
+	repo_paths_dispose(&paths);
+	return error;
+}
+
 static int has_config_worktree(bool *out, git_config *cfg)
 {
 	int worktreeconfig = 0, error;
