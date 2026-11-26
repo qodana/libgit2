@@ -1,14 +1,18 @@
 /*
  * Linked against the static archive the qodana-static-libs workflow builds, with the libraries a
  * consumer must add, and run in the workflow's own checkout: proves the archive links on its
- * target, reports the version its headers name, has no network transport compiled in, and reads
- * a packed commit (zlib) as git does.
+ * target, reports the version its headers name, has no network transport compiled in, reads a
+ * packed commit (zlib) as git does, and exports chatter's ignore verdict, judged against the
+ * checkout's .gitignore (/build/).
  *
  * Usage: smoke <repository> <sha of HEAD as git reports it>
  */
 #include <git2.h>
 #include <stdio.h>
 #include <string.h>
+
+/* Carried in ignore.c and declared in no public header, as chatter's JNI code declares it. */
+extern int chatter_ignore_path_is_ignored(int *ignored, git_repository *repo, const char *pathname);
 
 static int fail(const char *what)
 {
@@ -19,7 +23,7 @@ static int fail(const char *what)
 
 int main(int argc, char **argv)
 {
-	int major, minor, rev, features;
+	int major, minor, rev, features, ignored;
 	git_repository *repo = NULL;
 	git_commit *commit = NULL;
 	git_oid head;
@@ -56,6 +60,20 @@ int main(int argc, char **argv)
 	if (git_commit_lookup(&commit, repo, &head) < 0)
 		return fail("commit");
 	printf("HEAD %s %s\n", sha, git_commit_summary(commit));
+
+	if (chatter_ignore_path_is_ignored(&ignored, repo, "build/smoke") < 0)
+		return fail("ignore verdict of build/smoke");
+	if (!ignored) {
+		fprintf(stderr, "smoke: build/smoke is not ignored, .gitignore has /build/\n");
+		return 1;
+	}
+	if (chatter_ignore_path_is_ignored(&ignored, repo, "src/libgit2/ignore.c") < 0)
+		return fail("ignore verdict of src/libgit2/ignore.c");
+	if (ignored) {
+		fprintf(stderr, "smoke: src/libgit2/ignore.c is ignored\n");
+		return 1;
+	}
+	printf("ignore verdicts as git's\n");
 
 	git_commit_free(commit);
 	git_repository_free(repo);

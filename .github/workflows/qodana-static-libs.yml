@@ -146,9 +146,13 @@ jobs:
             if [ -z "$archive" ]; then
               echo "Missing the $t archive" >&2
               status=1
-            # A string only the zstream fix adds: the archive was built from this branch's sources.
+            # A string the zstream fix adds and the symbol the one-pass ignore verdict adds: the
+            # archive was built from this branch's sources.
             elif ! grep -a -q 'zlib stream ended early' $archive; then
               echo "$archive lacks the carried zstream fix" >&2
+              status=1
+            elif ! grep -a -q 'chatter_ignore_path_is_ignored' $archive; then
+              echo "$archive lacks chatter_ignore_path_is_ignored" >&2
               status=1
             fi
           done
