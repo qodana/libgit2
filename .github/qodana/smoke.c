@@ -2,15 +2,18 @@
  * Linked against the static archive the qodana-static-libs workflow builds, with the libraries a
  * consumer must add, and run in the workflow's own checkout: proves the archive links on its
  * target, reports the version its headers name, has no network transport compiled in, reads a
- * packed commit (zlib) as git does, and exports chatter's ignore verdict, judged against the
- * checkout's .gitignore (/build/), and chatter's object format read, which finds a SHA-256
- * repository this build does not open.
+ * packed SHA-1 commit (zlib) and a SHA-256 commit as git does, and exports chatter's ignore
+ * verdict, judged against .gitignore in both repositories, and chatter's object format read.
  *
- * Usage: smoke <repository> <sha of HEAD as git reports it> <a SHA-256 repository>
+ * Usage: smoke <repository> <sha of HEAD> <a SHA-256 repository> <sha256 of its HEAD>
  */
 #include <git2.h>
 #include <stdio.h>
 #include <string.h>
+
+#ifndef GIT_EXPERIMENTAL_SHA256
+#error "GIT_EXPERIMENTAL_SHA256 must be enabled in packaged headers"
+#endif
 
 /* Carried in ignore.c and declared in no public header, as chatter's JNI code declares it. */
 extern int chatter_ignore_path_is_ignored(int *ignored, git_repository *repo, const char *pathname);
@@ -30,13 +33,13 @@ int main(int argc, char **argv)
 {
 	int major, minor, rev, features, ignored;
 	git_repository *repo = NULL, *sha256 = NULL;
-	git_commit *commit = NULL;
+	git_commit *commit = NULL, *sha256_commit = NULL;
 	git_buf gitdir = GIT_BUF_INIT, commondir = GIT_BUF_INIT, format = GIT_BUF_INIT;
 	git_oid head;
 	char sha[GIT_OID_MAX_HEXSIZE + 1];
 
-	if (argc != 4) {
-		fprintf(stderr, "usage: smoke <repository> <sha of HEAD> <a SHA-256 repository>\n");
+	if (argc != 5) {
+		fprintf(stderr, "usage: smoke <repository> <sha of HEAD> <a SHA-256 repository> <sha256 of its HEAD>\n");
 		return 2;
 	}
 	if (git_libgit2_init() < 0)
@@ -56,6 +59,10 @@ int main(int argc, char **argv)
 
 	if (git_repository_open(&repo, argv[1]) < 0)
 		return fail("open");
+	if (git_repository_oid_type(repo) != GIT_OID_SHA1) {
+		fprintf(stderr, "smoke: expected SHA-1 oid type on checkout\n");
+		return 1;
+	}
 	if (git_reference_name_to_id(&head, repo, "HEAD") < 0)
 		return fail("HEAD");
 	git_oid_tostr(sha, sizeof(sha), &head);
@@ -89,21 +96,40 @@ int main(int argc, char **argv)
 	}
 	git_buf_dispose(&gitdir);
 	git_buf_dispose(&commondir);
-	if (git_repository_open(&sha256, argv[3]) == 0) {
-		fprintf(stderr, "smoke: %s opened, though this build has no SHA-256\n", argv[3]);
-		return 1;
-	}
+
 	if (chatter_repository_object_format(&gitdir, &commondir, &format, argv[3], 0) < 0)
 		return fail("object format of the SHA-256 repository");
 	if (format.ptr == NULL || strcmp(format.ptr, "sha256") != 0) {
 		fprintf(stderr, "smoke: the SHA-256 repository names object format %s\n", format.ptr ? format.ptr : "(none)");
 		return 1;
 	}
-	printf("SHA-256 repository found at %s, not opened\n", gitdir.ptr);
 	git_buf_dispose(&gitdir);
 	git_buf_dispose(&commondir);
 	git_buf_dispose(&format);
 
+	if (git_repository_open(&sha256, argv[3]) < 0)
+		return fail("open SHA-256 repository");
+	if (git_repository_oid_type(sha256) != GIT_OID_SHA256) {
+		fprintf(stderr, "smoke: expected SHA-256 oid type\n");
+		return 1;
+	}
+	if (git_reference_name_to_id(&head, sha256, "HEAD") < 0)
+		return fail("SHA-256 HEAD");
+	git_oid_tostr(sha, sizeof(sha), &head);
+	if (strlen(sha) != GIT_OID_SHA256_HEXSIZE || strcmp(sha, argv[4]) != 0) {
+		fprintf(stderr, "smoke: SHA-256 HEAD is %s, git says %s\n", sha, argv[4]);
+		return 1;
+	}
+	if (git_commit_lookup(&sha256_commit, sha256, &head) < 0)
+		return fail("SHA-256 commit");
+	if (chatter_ignore_path_is_ignored(&ignored, sha256, "ignored.tmp") < 0 || !ignored) {
+		fprintf(stderr, "smoke: SHA-256 ignore verdict failed\n");
+		return 1;
+	}
+	printf("SHA-256 HEAD %s %s\n", sha, git_commit_summary(sha256_commit));
+
+	git_commit_free(sha256_commit);
+	git_repository_free(sha256);
 	git_commit_free(commit);
 	git_repository_free(repo);
 	git_libgit2_shutdown();

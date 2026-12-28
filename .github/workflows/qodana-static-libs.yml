@@ -41,6 +41,7 @@ env:
     -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTS=OFF -DBUILD_CLI=OFF
     -DUSE_HTTPS=OFF -DUSE_SSH=OFF -DUSE_NTLMCLIENT=OFF -DUSE_GSSAPI=OFF -DUSE_ICONV=OFF
     -DREGEX_BACKEND=builtin
+    -DEXPERIMENTAL_SHA256=ON -DUSE_SHA256=Builtin
 
 jobs:
   unix:
@@ -83,11 +84,11 @@ jobs:
           jobs=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)
           cmake --build build --parallel "$jobs"
           mkdir -p "dist/lib/${{ matrix.target }}"
-          cp build/libgit2.a "dist/lib/${{ matrix.target }}/libgit2.a"
+          cp build/libgit2-experimental.a "dist/lib/${{ matrix.target }}/libgit2.a"
           printf '%s\n' $options > "dist/lib/${{ matrix.target }}/cmake-options.txt"
           cc --version | head -1 > "dist/lib/${{ matrix.target }}/toolchain.txt"
           if [ -n "${{ matrix.macos_min }}" ]; then
-            floors=$(otool -l build/libgit2.a | awk '$1 == "minos" { print $2 }' | sort -u)
+            floors=$(otool -l "dist/lib/${{ matrix.target }}/libgit2.a" | awk '$1 == "minos" { print $2 }' | sort -u)
             if [ "$floors" != "${{ matrix.macos_min }}" ]; then
               echo "libgit2.a objects are built for macOS $floors, not ${{ matrix.macos_min }}" >&2
               exit 1
@@ -97,10 +98,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cc -O2 -Wall -Werror -Iinclude .github/qodana/smoke.c \
+          cp -R include build/smoke-include
+          cp build/gen_headers/experimental.h build/smoke-include/git2/experimental.h
+          cc -O2 -Wall -Werror -Ibuild/smoke-include .github/qodana/smoke.c \
               "dist/lib/${{ matrix.target }}/libgit2.a" ${{ matrix.libs }} -o build/smoke
           git init -q --object-format=sha256 build/sha256
-          build/smoke . "$(git rev-parse HEAD)" build/sha256
+          printf '*.tmp\n' > build/sha256/.gitignore
+          git -C build/sha256 add .gitignore
+          git -C build/sha256 -c user.name=Smoke -c user.email=smoke@example.com commit -q -m 'sha256 seed'
+          build/smoke . "$(git rev-parse HEAD)" build/sha256 "$(git -C build/sha256 rev-parse HEAD)"
       - uses: actions/upload-artifact@v4
         with:
           name: lib-${{ matrix.target }}
@@ -124,7 +130,7 @@ jobs:
           & cmake --build build --parallel $env:NUMBER_OF_PROCESSORS
           if ($LASTEXITCODE -ne 0) { exit 1 }
           New-Item -ItemType Directory -Force -Path dist\lib\x86_64-windows | Out-Null
-          Copy-Item build\git2.lib dist\lib\x86_64-windows\git2.lib
+          Copy-Item build\git2-experimental.lib dist\lib\x86_64-windows\git2.lib
           Set-Content -Path dist\lib\x86_64-windows\cmake-options.txt -Value $options
           # The oldest MSVC that may link the archive: link.exe takes inputs from its own version or older.
           if (-not $env:VCToolsVersion) { throw 'VCToolsVersion is not set: no MSVC environment' }
@@ -133,17 +139,24 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          Copy-Item -Recurse include build\smoke-include
+          Copy-Item -Force build\gen_headers\experimental.h build\smoke-include\git2\experimental.h
           # link.exe from cl.exe's own directory, never by name: Git for Windows' usr\bin is on
           # PATH on these runners, and its coreutils link.exe answers to "link" too.
           $linkExe = Join-Path (Split-Path (Get-Command cl).Source) 'link.exe'
-          & cl /nologo /c /O2 /MD /W3 /WX /Iinclude .github\qodana\smoke.c /Fobuild\smoke.obj
+          & cl /nologo /c /O2 /MD /W3 /WX /Ibuild\smoke-include .github\qodana\smoke.c /Fobuild\smoke.obj
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & $linkExe /nologo /OUT:build\smoke.exe build\smoke.obj dist\lib\x86_64-windows\git2.lib `
               ws2_32.lib secur32.lib advapi32.lib
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & git init -q --object-format=sha256 build\sha256
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          & build\smoke.exe . (git rev-parse HEAD) build\sha256
+          Set-Content -NoNewline -Path build\sha256\.gitignore -Value "*.tmp`n"
+          & git -C build\sha256 add .gitignore
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & git -C build\sha256 -c user.name=Smoke -c user.email=smoke@example.com commit -q -m 'sha256 seed'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & build\smoke.exe . (git rev-parse HEAD) build\sha256 (git -C build\sha256 rev-parse HEAD)
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
@@ -188,6 +201,11 @@ jobs:
           done
           [ "$status" -eq 0 ] || exit 1
           cp -R include dist/include
+          printf '%s\n' \
+            '#ifndef INCLUDE_experimental_h__' \
+            '#define INCLUDE_experimental_h__' \
+            '#define GIT_EXPERIMENTAL_SHA256 1' \
+            '#endif' > dist/include/git2/experimental.h
           cp COPYING dist/COPYING
           find dist -type f -not -path 'dist/include/*' | sort
       - uses: actions/upload-artifact@v4
