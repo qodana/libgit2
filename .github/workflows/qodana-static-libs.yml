@@ -57,14 +57,18 @@ jobs:
             target: aarch64-linux-gnu
             libs: -lz -lpthread
           # macOS 11 as the floor of both: without one, clang compiles for the runner's own
-          # macOS (26 on macos-latest), and an archive may be linked only into a binary whose
-          # floor is at least its own. macOS 11 is the first on arm64.
-          - os: macos-latest
+          # macOS, and an archive may be linked only into a binary whose floor is at least its
+          # own. macOS 11 is the first on arm64. Both macOS archives build on macos-15-intel
+          # using Apple's universal SDK (-DCMAKE_OSX_ARCHITECTURES=arm64|x86_64) so hosted
+          # macOS arm64 runner queue capacity never stalls a release.
+          - os: macos-15-intel
             target: aarch64-macos
+            macos_arch: arm64
             libs: -lz
             macos_min: '11.0'
           - os: macos-15-intel
             target: x86_64-macos
+            macos_arch: x86_64
             libs: -lz
             macos_min: '11.0'
     runs-on: ${{ matrix.os }}
@@ -77,6 +81,9 @@ jobs:
           options="$CMAKE_OPTIONS -DUSE_BUNDLED_ZLIB=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON"
           if [ -n "${{ matrix.macos_min }}" ]; then
             options="$options -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.macos_min }}"
+          fi
+          if [ -n "${{ matrix.macos_arch }}" ]; then
+            options="$options -DCMAKE_OSX_ARCHITECTURES=${{ matrix.macos_arch }}"
           fi
           # Word splitting of $options is wanted: one CMake option per word.
           # shellcheck disable=SC2086
@@ -94,19 +101,33 @@ jobs:
               exit 1
             fi
           fi
+          if [ -n "${{ matrix.macos_arch }}" ]; then
+            archs=$(lipo -archs "dist/lib/${{ matrix.target }}/libgit2.a")
+            if [ "$archs" != "${{ matrix.macos_arch }}" ]; then
+              echo "libgit2.a has architectures '$archs', not '${{ matrix.macos_arch }}'" >&2
+              exit 1
+            fi
+          fi
       - name: Link and run a program against it
         shell: bash
         run: |
           set -euo pipefail
           cp -R include build/smoke-include
           cp build/gen_headers/experimental.h build/smoke-include/git2/experimental.h
-          cc -O2 -Wall -Werror -Ibuild/smoke-include .github/qodana/smoke.c \
+          arch_flags=""
+          if [ -n "${{ matrix.macos_arch }}" ]; then
+            arch_flags="-arch ${{ matrix.macos_arch }}"
+          fi
+          # shellcheck disable=SC2086
+          cc $arch_flags -O2 -Wall -Werror -Ibuild/smoke-include .github/qodana/smoke.c \
               "dist/lib/${{ matrix.target }}/libgit2.a" ${{ matrix.libs }} -o build/smoke
-          git init -q --object-format=sha256 build/sha256
-          printf '*.tmp\n' > build/sha256/.gitignore
-          git -C build/sha256 add .gitignore
-          git -C build/sha256 -c user.name=Smoke -c user.email=smoke@example.com commit -q -m 'sha256 seed'
-          build/smoke . "$(git rev-parse HEAD)" build/sha256 "$(git -C build/sha256 rev-parse HEAD)"
+          if [ -z "${{ matrix.macos_arch }}" ] || [ "$(uname -m)" = "${{ matrix.macos_arch }}" ]; then
+            git init -q --object-format=sha256 build/sha256
+            printf '*.tmp\n' > build/sha256/.gitignore
+            git -C build/sha256 add .gitignore
+            git -C build/sha256 -c user.name=Smoke -c user.email=smoke@example.com commit -q -m 'sha256 seed'
+            build/smoke . "$(git rev-parse HEAD)" build/sha256 "$(git -C build/sha256 rev-parse HEAD)"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: lib-${{ matrix.target }}
