@@ -251,6 +251,19 @@ static int push_ignore_file(
 	git_attr_file *file = NULL;
 	int error = 0;
 
+	/* chatter: git >= 2.32 skips any in-tree .gitignore that is a symlink (O_NOFOLLOW),
+	 * while still reading .git/info/exclude and core.excludesFile through symlinks. */
+	if (which_list == &ignores->ign_path && base != NULL) {
+		git_str full = GIT_STR_INIT;
+		bool is_link;
+		if ((error = git_str_joinpath(&full, base, filename)) < 0)
+			return error;
+		is_link = git_fs_path_islink(full.ptr);
+		git_str_dispose(&full);
+		if (is_link)
+			return 0;
+	}
+
 	error = git_attr_cache__get(&file, ignores->repo, NULL, &source, parse_ignore_file, false);
 
 	if (error < 0)

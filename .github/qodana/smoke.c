@@ -10,6 +10,10 @@
 #include <git2.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #ifndef GIT_EXPERIMENTAL_SHA256
 #error "GIT_EXPERIMENTAL_SHA256 must be enabled in packaged headers"
@@ -126,6 +130,28 @@ int main(int argc, char **argv)
 		fprintf(stderr, "smoke: SHA-256 ignore verdict failed\n");
 		return 1;
 	}
+#ifndef _WIN32
+	{
+		char sym_rules[1024], sub_dir[1024], sym_gitignore[1024];
+		FILE *f;
+		snprintf(sym_rules, sizeof(sym_rules), "%s/sym-rules", argv[3]);
+		snprintf(sub_dir, sizeof(sub_dir), "%s/sub", argv[3]);
+		snprintf(sym_gitignore, sizeof(sym_gitignore), "%s/sub/.gitignore", argv[3]);
+		f = fopen(sym_rules, "w");
+		if (!f || fprintf(f, "*.sym\n") < 0 || fclose(f) != 0)
+			return fail("write sym-rules");
+		if (mkdir(sub_dir, 0755) != 0 || symlink("../sym-rules", sym_gitignore) != 0)
+			return fail("symlink sub/.gitignore");
+		if (chatter_ignore_path_is_ignored(&ignored, sha256, "sub/a.sym") < 0 || ignored) {
+			fprintf(stderr, "smoke: symlinked sub/.gitignore was read instead of skipped\n");
+			return 1;
+		}
+		if (chatter_ignore_path_is_ignored(&ignored, sha256, "sub/a.tmp") < 0 || !ignored) {
+			fprintf(stderr, "smoke: root .gitignore stopped applying below symlinked sub/.gitignore\n");
+			return 1;
+		}
+	}
+#endif
 	printf("SHA-256 HEAD %s %s\n", sha, git_commit_summary(sha256_commit));
 
 	git_commit_free(sha256_commit);
